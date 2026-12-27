@@ -44,6 +44,8 @@ if __name__=='__main__':
     tap('选择张数')
     tap('开始复习')
     tap('bloom')
+    audio=adb('shell','dumpsys','audio').decode(errors='replace')
+    print('Audio playback:',[l.strip()[:230] for l in audio.splitlines() if 'soundpool' in l.lower() and 'USAGE_MEDIA' in l][-2:])
     tap('再练')
     tap('只练未记住的 · 1 张')
     adb('shell','am','force-stop','com.yyyytyx.leafwords')
