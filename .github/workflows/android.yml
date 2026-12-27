@@ -37,8 +37,18 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
-          profile: pixel_6
+          target: default
+          profile: pixel_4
           script: |
-            adb install 明先生.apk
+            adb install apk/明先生.apk
             python3 ci/smoke.py || (timeout 8 adb logcat -d -b crash; exit 1)
+  stop-stale-log-reader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      actions: write
+    steps:
+      - name: Stop the abandoned device log reader in build 9
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/yyyytyx/english-learn/actions/runs/52101724135/cancel

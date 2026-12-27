@@ -16,9 +16,15 @@ def screen():
     return ET.fromstring(adb('exec-out','cat','/sdcard/test.xml'))
 
 def tap(label):
-    for _ in range(4):
+    for _ in range(7):
         try: tree=screen()
         except (ET.ParseError, subprocess.CalledProcessError): continue
+        nodes=list(tree.iter('node'))
+        if any("Pixel Launcher isn't responding" in n.get('text','') for n in nodes):
+            wait=next(n for n in nodes if n.get('text')=='Wait')
+            l,t,r,b=map(int,re.findall(r'\d+',wait.get('bounds')))
+            adb('shell','input','tap',(l+r)//2,(t+b)//2)
+            continue
         for node in tree.iter('node'):
             if label in (node.get('text'),node.get('content-desc')):
                 l,t,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
