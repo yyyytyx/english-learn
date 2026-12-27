@@ -11,6 +11,12 @@ final class Card {
     boolean star,picture,example,known;
     String raw,word="",ipa="",note="";
     final List<String> meanings=new ArrayList<>(), phrases=new ArrayList<>(), sentences=new ArrayList<>();
+    String searchKey;
+    Card(String name,String definitions){
+        word=name;
+        Collections.addAll(meanings,definitions.split("\n"));
+        searchKey=(name+" "+definitions).toLowerCase(Locale.ROOT);
+    }
     Card(String text){
         raw=text;
         int index=0;

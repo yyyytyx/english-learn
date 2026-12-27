@@ -21,6 +21,15 @@ import java.util.regex.*;
 
 public class MainActivity extends Activity {
     Store store;
+    Photos photos;
+    boolean initialized;
+    Intent pendingImage;
+    final int[] ids={R.raw.n0,R.raw.n1,R.raw.n2,R.raw.n3,R.raw.n4,R.raw.n5,R.raw.n6,R.raw.n7,R.raw.n8,R.raw.n9};
+    final boolean[] loaded=new boolean[10];
+    MediaPlayer fallback;
+    int pending=-1;
+    boolean pendingSmall;
+    Runnable searchTask;
     SharedPreferences prefs;
     TextToSpeech voice;
     boolean ready,busy,loading;
@@ -45,11 +54,33 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle s){
         super.onCreate(s);
         prefs=getSharedPreferences("ming",0);
-        store=new Store(this);
+        store=new Store(getApplicationContext());
+        photos=new Photos(store,handler);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         voice=new TextToSpeech(this,status->runOnUiThread(()->{if(status==0&&voice!=null)ready=voice.setLanguage(Locale.US)>=0;}));
-        sounds=new SoundPool.Builder().setMaxStreams(1).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build()).build();
-        int[] ids={R.raw.n0,R.raw.n1,R.raw.n2,R.raw.n3,R.raw.n4,R.raw.n5,R.raw.n6,R.raw.n7,R.raw.n8,R.raw.n9};
+        sounds=new SoundPool.Builder().setMaxStreams(1).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
+        sounds.setOnLoadCompleteListener((pool,sample,status)->{
+            for(int i=0;i<tones.length;i++)if(tones[i]==sample){
+                loaded[i]=status==0;
+                if(pending==i&&loaded[i])tone(i,pendingSmall);
+            }
+        });
         for(int i=0;i<10;i++)tones[i]=sounds.load(this,ids[i],1);
+        setContentView(new ProgressBar(this),new ViewGroup.LayoutParams(dp(48),dp(48)));
+        new Thread(()->{
+            try{store.initialize();}
+            catch(RuntimeException ex){
+                android.util.Log.e("Ming","Could not open library",ex);
+                runOnUiThread(()->{if(!isDestroyed()){toast("词库暂时无法打开，请检查剩余空间后重试");finish();}});return;
+            }
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                initialized=true;openPage(s);
+                if(pendingImage!=null){importPhoto(pendingImage);pendingImage=null;}
+            });
+        },"load-library").start();
+    }
+    void openPage(Bundle s){
         if(s!=null){
             tab=s.getInt("tab");query=s.getString("query","");
             String old=s.getString("page");
@@ -63,11 +94,11 @@ public class MainActivity extends Activity {
         b.putString("page",page);b.putInt("tab",tab);b.putString("query",query);super.onSaveInstanceState(b);
     }
     @Override protected void onPause(){
-        super.onPause();if(editor!=null)draft(true);sounds.autoPause();if(voice!=null)voice.stop();
+        super.onPause();if(editor!=null)draft(true);stopSound();if(voice!=null)voice.stop();
     }
     @Override protected void onDestroy(){
         handler.removeCallbacksAndMessages(null);
-        sounds.release();if(voice!=null){voice.shutdown();voice=null;}store.close();super.onDestroy();
+        sounds.release();if(voice!=null){voice.shutdown();voice=null;}photos.close();super.onDestroy();
     }
     @Override public void onBackPressed(){if(busy)return;if(back==null)super.onBackPressed();else back.run();}
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -114,6 +145,7 @@ public class MainActivity extends Activity {
         bar.addView(new Space(this),dp(68),1);
     }
     void screen(String name,Runnable go){
+        if(searchTask!=null)handler.removeCallbacks(searchTask);
         if(editor!=null&&!"preview".equals(name)&&!"edit".equals(name)){handler.removeCallbacks(autosave);editor=null;image=null;}
         View f=getCurrentFocus();if(f!=null)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(f.getWindowToken(),0);
         page=name;back=go;busy=false;
@@ -151,6 +183,7 @@ public class MainActivity extends Activity {
         for(Card c:store.cards.values()){
             if(n==3?c.star:n==4?c.example:!c.example&&(n==0||(n==1)==(c.at>0)))a.add(c);
         }
+        if(n==0||n==2)Collections.sort(a,(x,y)->Long.compare(y.id,x.id));
         if(n==1)Collections.sort(a,(x,y)->Long.compare(y.at,x.at));
         return a;
     }
@@ -177,20 +210,35 @@ public class MainActivity extends Activity {
             public Object getItem(int i){return matches.get(i);}
             public long getItemId(int i){return matches.get(i).id;}
             public View getView(int i,View recycled,ViewGroup parent){
-                Card c=matches.get(i);LinearLayout line=box(null,true);line.setMinimumHeight(dp(80));paint(line,paper,17);pad(line,13,8);
-                if(c.picture){ImageView thumb=new ImageView(MainActivity.this);thumb.setImageBitmap(decode(store.photo(c),160));thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);line.addView(thumb,dp(56),dp(52));line.addView(new Space(MainActivity.this),dp(10),1);}
-                LinearLayout text=box(line,false);
-                label(text,c.word,20,accent).setTypeface(theme==2?Typeface.SERIF:Typeface.DEFAULT,Typeface.BOLD);
-                if(flag("cn"))label(text,c.meanings.get(0),14,gray);
-                TextView time=label(line,c.age(),12,gray);((LinearLayout.LayoutParams)time.getLayoutParams()).gravity=Gravity.BOTTOM;
+                Card c=matches.get(i);
+                LinearLayout line=(LinearLayout)recycled;
+                if(line==null){
+                    line=box(null,true);line.setMinimumHeight(dp(80));paint(line,paper,17);pad(line,13,8);
+                    ImageView thumb=new ImageView(MainActivity.this);thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    line.addView(thumb,dp(56),dp(52));line.addView(new Space(MainActivity.this),dp(10),1);
+                    LinearLayout text=box(line,false);
+                    label(text,"",20,accent).setTypeface(theme==2?Typeface.SERIF:Typeface.DEFAULT,Typeface.BOLD);
+                    label(text,"",14,gray);
+                    TextView time=label(line,"",12,gray);((LinearLayout.LayoutParams)time.getLayoutParams()).gravity=Gravity.BOTTOM;
+                }
+                ImageView thumb=(ImageView)line.getChildAt(0);thumb.setImageDrawable(null);
+                thumb.setVisibility(c.picture?View.VISIBLE:View.GONE);
+                line.getChildAt(1).setVisibility(thumb.getVisibility());
+                if(c.picture)photos.request(c,true,thumb,thumb::setImageBitmap);else thumb.setTag(null);
+                LinearLayout text=(LinearLayout)line.getChildAt(2);
+                ((TextView)text.getChildAt(0)).setText(c.word);
+                TextView meaning=(TextView)text.getChildAt(1);
+                meaning.setText(c.meanings.get(0));meaning.setVisibility(flag("cn")?View.VISIBLE:View.GONE);
+                ((TextView)line.getChildAt(3)).setText(c.age());
                 return line;
             }
         };
         list.setAdapter(adapter);
         Runnable filter=()->{query=search.getText().toString();String k=query.trim().toLowerCase(Locale.ROOT);matches.clear();
-            for(Card c:all)if((c.word+c.meanings).toLowerCase(Locale.ROOT).contains(k))matches.add(c);
+            for(Card c:all)if(c.searchKey.contains(k))matches.add(c);
             adapter.notifyDataSetChanged();};
-        watch(search,filter);filter.run();
+        searchTask=filter;
+        watch(search,()->{handler.removeCallbacks(filter);handler.postDelayed(filter,120);});filter.run();
         list.setOnItemClickListener((p,v,i,id)->detail(matches.get(i),this::home));
         list.setOnItemLongClickListener((p,v,i,id)->{menu(matches.get(i));return true;});
         list.setOnTouchListener(new View.OnTouchListener(){
@@ -214,7 +262,7 @@ public class MainActivity extends Activity {
         }).show();
     }
     void remove(Card c){confirm("删除 "+c.word+" 和对应的练习记录？","删除",()->{
-        try{store.change(c,true,false);home();}catch(RuntimeException e){toast("无法删除，请重试");}
+        try{store.change(c,true,false);photos.clear();home();}catch(RuntimeException e){toast("无法删除，请重试");}
     });}
     void settings(){
         screen("settings",this::home);header("偏好设置",this::home);scroll();
@@ -226,12 +274,20 @@ public class MainActivity extends Activity {
         label(body,"翻卡反馈",18,gray);
         for(String key:new String[]{"sound","fx"}){
             Switch sw=new Switch(this);sw.setText(key.equals("sound")?"自然音效":"动态粒子");sw.setTextColor(ink);sw.setChecked(flag(key));sw.setMinHeight(dp(52));
-            sw.setOnCheckedChangeListener((v,checked)->{prefs.edit().putBoolean(key,checked).apply();if(!checked&&key.equals("sound"))sounds.stop(stream);});body.addView(sw,-1,-2);
+            sw.setOnCheckedChangeListener((v,checked)->{prefs.edit().putBoolean(key,checked).apply();if(!checked&&key.equals("sound"))stopSound();});body.addView(sw,-1,-2);
         }
+        label(body,"跟随媒体音量，可用手机音量键调节",14,gray);
+        SeekBar volume=new SeekBar(this);volume.setMax(100);volume.setProgress(prefs.getInt("volume",85));volume.setContentDescription("音效音量");
+        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onProgressChanged(SeekBar b,int value,boolean user){if(user)prefs.edit().putInt("volume",value).apply();}
+            public void onStopTrackingTouch(SeekBar b){tone(2,false);}
+        });
+        body.addView(volume,-1,dp(48));
         label(body,"声音试听",16,gray);
         for(int i=0;i<10;i+=2){int n=i;LinearLayout pair=box(body,true);
             button(pair,"▷  "+names[n],1,()->tone(n,false));button(pair,"▷  "+names[n+1],1,()->tone(n+1,false));}
-        label(body,"明先生   /   2.0     ·     数据仅保存在本机",13,gray);
+        label(body,"明先生   /   2.1     ·     数据仅保存在本机",13,gray);
     }
     void add(){
         if(android.database.DatabaseUtils.queryNumEntries(store.getReadableDatabase(),"draft")>0)
@@ -241,7 +297,7 @@ public class MainActivity extends Activity {
         else edit(0,"",null);
     }
     void beginEdit(Card c){
-        Runnable open=()->edit(c.example?0:c.id,c.raw,store.photo(c));
+        Runnable open=()->edit(c.example?0:c.id,store.full(c).raw,store.photo(c));
         if(android.database.DatabaseUtils.queryNumEntries(store.getReadableDatabase(),"draft")>0)
             confirm("编辑此卡将替换未保存的草稿。","继续",open);else open.run();
     }
@@ -298,7 +354,7 @@ public class MainActivity extends Activity {
         watch(editor,()->{handler.removeCallbacks(autosave);handler.postDelayed(autosave,500);});
         label(body,"单词、释义必填。词组和例句可重复，译文用 | 分隔。",14,gray);
         LinearLayout tools2=box(body,true);
-        button(tools2,loading?"图片处理中…":image==null?"＋ 添加图片":"更换图片",1,()->{
+        button(tools2,loading?"图片处理中…":image==null?"＋ 添加图片（≤ 1 MB）":"更换图片",1,()->{
             if(loading)return;draft(true);
             try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),71);}
             catch(ActivityNotFoundException ex){toast("系统文件选择器不可用");}
@@ -314,15 +370,17 @@ public class MainActivity extends Activity {
         return BitmapFactory.decodeByteArray(data,0,data.length,o);
     }
     byte[] load(Uri uri)throws IOException{
+        byte[] original;
+        try(InputStream in=getContentResolver().openInputStream(uri)){original=LimitedImage.read(in);}
         BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
-        try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}
+        try(InputStream in=new ByteArrayInputStream(original)){BitmapFactory.decodeStream(in,null,o);}
         o.inJustDecodeBounds=false;o.inSampleSize=1;
         while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>2400)o.inSampleSize*=2;
         Bitmap b;
-        try(InputStream in=getContentResolver().openInputStream(uri)){b=BitmapFactory.decodeStream(in,null,o);}
+        try(InputStream in=new ByteArrayInputStream(original)){b=BitmapFactory.decodeStream(in,null,o);}
         if(b==null)throw new IOException();
         Matrix m=new Matrix();
-        if(Build.VERSION.SDK_INT>=24)try(InputStream in=getContentResolver().openInputStream(uri)){
+        if(Build.VERSION.SDK_INT>=24)try(InputStream in=new ByteArrayInputStream(original)){
             int orientation=new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION,1);
             if(orientation==3||orientation==4)m.postRotate(180);
             if(orientation==6||orientation==5)m.postRotate(90);
@@ -339,21 +397,31 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=71||result!=RESULT_OK||data==null||editor==null)return;
+        if(request!=71||result!=RESULT_OK||data==null)return;
+        if(!initialized){pendingImage=data;return;}
+        importPhoto(data);
+    }
+    void importPhoto(Intent data){
+        if(editor==null)return;
         loading=true;toast("正在处理图片…");
         new Thread(()->{
-            byte[] bytes=null;try{bytes=load(data.getData());}catch(Exception|OutOfMemoryError ignored){}
+            byte[] bytes=null;boolean oversized=false;
+            try{bytes=load(data.getData());}catch(LimitedImage.TooLarge ex){oversized=true;}catch(Exception|OutOfMemoryError ignored){}
+            final boolean tooBig=oversized;
             final byte[] resultBytes=bytes;
             runOnUiThread(()->{loading=false;if(isDestroyed()||editor==null)return;
-                if(resultBytes==null){toast("无法读取图片，请重选");return;}
+                if(resultBytes==null){toast(tooBig?"原图超过 1 MB，请压缩后再选":"无法读取图片，请重选");return;}
                 image=resultBytes;draft(true);edit(editing,editor.getText().toString(),image);
             });
         }).start();
     }
     void picture(LinearLayout p,byte[] bytes){
         Bitmap bitmap=decode(bytes,1600);if(bitmap==null){label(p,"图片不可用，请重新选择",15,gray);return;}
-        ImageView iv=new ImageView(this);iv.setImageBitmap(bitmap);iv.setAdjustViewBounds(true);iv.setMaxHeight(dp(280));iv.setContentDescription("放大配图");
-        p.addView(iv,-1,-2);iv.setOnClickListener(v->{
+        ImageView iv=new ImageView(this);p.addView(iv,-1,-2);bindPhoto(iv,bitmap);
+    }
+    void bindPhoto(ImageView iv,Bitmap bitmap){
+        iv.setImageBitmap(bitmap);iv.setAdjustViewBounds(true);iv.setMaxHeight(dp(280));iv.setContentDescription("放大配图");
+        iv.setOnClickListener(v->{
             Dialog d=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
             FrameLayout frame=new FrameLayout(this);frame.setBackgroundColor(Color.BLACK);
             ImageView big=new ImageView(this);big.setImageBitmap(bitmap);frame.addView(big,-1,-1);
@@ -379,7 +447,7 @@ public class MainActivity extends Activity {
         button(bar,"保存",0,()->{
             for(Card other:store.cards.values())if(!other.example&&other.id!=editing&&other.word.equalsIgnoreCase(c.word)){
                 new AlertDialog.Builder(this).setTitle("已有同名卡片").setItems(new String[]{"查看已有","另存新卡","取消"},(d,i)->{
-                    if(i==1)save(c,0);else if(i==0)new AlertDialog.Builder(this).setMessage(other.raw).setPositiveButton("返回",null).show();
+                    if(i==1)save(c,0);else if(i==0)new AlertDialog.Builder(this).setMessage(store.full(other).raw).setPositiveButton("返回",null).show();
                 }).show();return;
             }
             save(c,editing);
@@ -389,13 +457,13 @@ public class MainActivity extends Activity {
     void save(Card c,long id){
         try{
             store.save(id,c.raw,image);handler.removeCallbacks(autosave);editor=null;image=null;
-            store.close();store=new Store(this);tab=0;query="";root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);home();toast("已保存");
+            photos.clear();tab=0;query="";root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);home();toast("已保存");
         }catch(RuntimeException e){toast("保存失败，请检查存储空间");}
     }
     void speak(String s){if(!ready||voice.speak(s,TextToSpeech.QUEUE_FLUSH,null,"word")==TextToSpeech.ERROR)toast("请检查系统英文语音包");}
     void detail(Card c,Runnable go){
         screen("detail",go);header("卡片详情",go);scroll();
-        paint(body,paper,24);pad(body,18,16);answer(body,c,store.photo(c));
+        paint(body,paper,24);pad(body,18,16);answer(body,store.full(c),null);
         LinearLayout actions=box(root,true);
         button(actions,c.star?"★ 已收藏":"☆ 收藏",1,()->{
             store.getWritableDatabase().execSQL("UPDATE cards SET star=? WHERE id=?",new Object[]{c.star?0:1,c.id});c.star=!c.star;detail(c,go);});
@@ -408,6 +476,11 @@ public class MainActivity extends Activity {
         if(!c.ipa.isEmpty())label(p,c.ipa,17,gray);
         for(String m:c.meanings)label(p,m,19,ink);
         if(bytes!=null)picture(p,bytes);
+        else if(c.picture){
+            ImageView iv=new ImageView(this);
+            iv.setMinimumHeight(dp(90));p.addView(iv,-1,-2);
+            photos.request(c,false,iv,bitmap->{if(bitmap!=null)bindPhoto(iv,bitmap);else iv.setVisibility(View.GONE);});
+        }
         List<String> terms=new ArrayList<>();terms.add(c.word);
         for(String l:c.phrases)terms.add(l.split("[|]",2)[0].trim());
         Collections.sort(terms,(a,b)->b.length()-a.length());
@@ -500,7 +573,7 @@ public class MainActivity extends Activity {
         button(bar,"×",0,this::pauseRound).setContentDescription("暂停复习");
         TextView count=label(bar,(store.pos+1)+" / "+store.queue.size(),17,ink);weight(count,true);count.setGravity(Gravity.CENTER);
         bar.addView(new Space(this),dp(48),1);
-        card(c,reverse?store.photo(c):null,reverse,()->study(!reverse));
+        card(reverse?store.full(c):c,null,reverse,()->study(!reverse));
         LinearLayout actions=box(root,true);
         if(reverse){
             button(actions,"再练",1,()->score(c,false));button(actions,"记住了",2,()->score(c,true));
@@ -541,11 +614,33 @@ public class MainActivity extends Activity {
             face.animate().rotationY(0).scaleX(1).scaleY(1).setDuration(170).setInterpolator(new android.view.animation.OvershootInterpolator(1.1f)).withEndAction(()->busy=false);
         });
     }
+    void stopSound(){
+        pending=-1;sounds.stop(stream);stream=0;
+        if(fallback!=null){fallback.release();fallback=null;}
+    }
     void tone(int i,boolean small){
+        stopSound();
+        boolean preview="settings".equals(page);
         AudioManager manager=(AudioManager)getSystemService(AUDIO_SERVICE);
-        if(!flag("sound")||manager.getRingerMode()!=AudioManager.RINGER_MODE_NORMAL||manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0||
-            ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL)return;
-        float volume=(small?.16f:.4f)*new float[]{1.45f,1,1,1,1.1f,1,2.15f,1.4f,.85f,1}[i];
-        sounds.stop(stream);stream=sounds.play(tones[i],volume,volume,1,0,.95f+random.nextFloat()*.1f);
+        int volume=prefs.getInt("volume",85);
+        if(!flag("sound")||volume==0||manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0){
+            if(preview)toast(!flag("sound")?"请先打开自然音效":volume==0?"请调高音效音量":"请按音量键调高媒体音量");
+            return;
+        }
+        float gain=volume*.01f*(small?.58f:1f);
+        if(!loaded[i]){
+            pending=i;pendingSmall=small;
+            handler.postDelayed(()->{if(pending==i){pending=-1;backupTone(i,gain);}},200);
+            return;
+        }
+        stream=sounds.play(tones[i],gain,gain,1,0,1f);
+        if(stream==0)backupTone(i,gain);
+    }
+    void backupTone(int i,float gain){
+        try{
+            fallback=MediaPlayer.create(this,ids[i]);
+            if(fallback==null)throw new IllegalStateException();
+            fallback.setVolume(gain,gain);fallback.setOnCompletionListener(p->stopSound());fallback.start();
+        }catch(RuntimeException ex){stopSound();if("settings".equals(page))toast("播放失败，请检查媒体输出设备");}
     }
 }

@@ -1,9 +1,10 @@
 package cn.words;
 
 import java.util.*;
+import java.io.*;
 
 public class Check {
-    public static void main(String[] args){
+    public static void main(String[] args)throws Exception{
         Card c=new Card(Card.EXAMPLE+"\n词组: bloom again | 再度绽放\n释义：花");
         assert c.phrases.size()==2 && c.meanings.size()==2;
         try{new Card("单词: test");throw new AssertionError();}catch(IllegalArgumentException expected){}
@@ -19,6 +20,15 @@ public class Check {
             pool.removeAll(drawn);
         }
         assert seen.size()==30;
+        for(int n:new int[]{1048575,1048576,1048577}){
+            try{
+                byte[] actual=LimitedImage.read(new ByteArrayInputStream(new byte[n]));
+                assert n<=1048576 && actual.length==n;
+            }catch(LimitedImage.TooLarge ex){assert n>1048576;}
+        }
+        pool.clear();
+        for(long i=0;i<10000;i++)pool.add(i);
+        assert new HashSet<>(Card.draw(pool,10000,Collections.emptyList())).size()==10000;
         System.out.println("Card checks passed");
     }
 }

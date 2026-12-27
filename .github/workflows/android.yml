@@ -17,7 +17,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
-      - run: javac -d /tmp/checks app/src/main/java/cn/words/Card.java ci/Check.java && java -ea -cp /tmp/checks cn.words.Check
+      - run: javac -d /tmp/checks app/src/main/java/cn/words/Card.java app/src/main/java/cn/words/LimitedImage.java ci/Check.java && java -ea -cp /tmp/checks cn.words.Check
       - run: gradle :app:assembleDebug
       - run: $ANDROID_HOME/build-tools/35.0.0/apksigner verify app/build/outputs/apk/debug/app-debug.apk
       - run: cp app/build/outputs/apk/debug/app-debug.apk 明先生.apk
@@ -40,5 +40,10 @@ jobs:
           target: default
           profile: pixel_4
           script: |
+            adb install apk/明先生.apk
+            python3 ci/smoke.py || (timeout 8 adb logcat -d -b crash; exit 1)
+            adb uninstall com.yyyytyx.leafwords
             adb install 明先生.apk
+            python3 ci/large.py || (timeout 8 adb logcat -d -b crash; exit 1)
+            adb shell pm clear com.yyyytyx.leafwords
             python3 ci/smoke.py || (timeout 8 adb logcat -d -b crash; exit 1)
