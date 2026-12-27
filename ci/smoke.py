@@ -11,13 +11,14 @@ def launch():
     adb('shell','am','start','-W','-n','com.yyyytyx.leafwords/cn.words.MainActivity')
 
 def screen():
-    time.sleep(.65)
+    time.sleep(1)
     adb('shell','uiautomator','dump','/sdcard/test.xml')
     return ET.fromstring(adb('exec-out','cat','/sdcard/test.xml'))
 
 def tap(label):
-    for _ in range(3):
-        tree=screen()
+    for _ in range(4):
+        try: tree=screen()
+        except (ET.ParseError, subprocess.CalledProcessError): continue
         for node in tree.iter('node'):
             if label in (node.get('text'),node.get('content-desc')):
                 l,t,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
