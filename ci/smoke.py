@@ -20,7 +20,7 @@ def tap(label):
         try: tree=screen()
         except (ET.ParseError, subprocess.CalledProcessError): continue
         nodes=list(tree.iter('node'))
-        if any("Pixel Launcher isn't responding" in n.get('text','') for n in nodes):
+        if any(n.get('text','') in ("Pixel Launcher isn't responding", "Quickstep isn't responding") for n in nodes):
             wait=next(n for n in nodes if n.get('text')=='Wait')
             l,t,r,b=map(int,re.findall(r'\d+',wait.get('bounds')))
             adb('shell','input','tap',(l+r)//2,(t+b)//2)
