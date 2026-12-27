@@ -15,10 +15,29 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
+      - run: javac -d /tmp/checks app/src/main/java/cn/words/Card.java ci/Check.java && java -ea -cp /tmp/checks cn.words.Check
       - run: gradle :app:assembleDebug
       - run: $ANDROID_HOME/build-tools/35.0.0/apksigner verify app/build/outputs/apk/debug/app-debug.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk 明先生.apk
       - uses: actions/upload-artifact@v6
         with:
-          name: LeafWords
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: 明先生
+          path: 明先生.apk
           if-no-files-found: error
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          script: |
+            adb install 明先生.apk
+            python3 ci/smoke.py
+      - if: failure()
+        run: adb logcat -d -b crash || true

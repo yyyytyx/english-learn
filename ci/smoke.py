@@ -1,0 +1,51 @@
+"""Run on a disposable Android emulator with the APK installed."""
+import subprocess
+import time
+import re
+import xml.etree.ElementTree as ET
+
+def adb(*args):
+    return subprocess.check_output(['adb', *map(str,args)],timeout=40)
+
+def launch():
+    adb('shell','am','start','-W','-n','com.yyyytyx.leafwords/cn.words.MainActivity')
+
+def screen():
+    time.sleep(.65)
+    adb('shell','uiautomator','dump','/sdcard/test.xml')
+    return ET.fromstring(adb('exec-out','cat','/sdcard/test.xml'))
+
+def tap(label):
+    for _ in range(3):
+        tree=screen()
+        for node in tree.iter('node'):
+            if label in (node.get('text'),node.get('content-desc')):
+                l,t,r,b=map(int,re.findall(r'\d+',node.get('bounds')))
+                print('Tap',label,flush=True)
+                adb('shell','input','tap',(l+r)//2,(t+b)//2)
+                return
+    raise AssertionError((label,[n.get('text') for n in tree.iter('node')]))
+
+launch()
+tap('＋ 添加')
+tap('示例')
+tap('预览')
+tap('保存')
+tap('显示中文')
+tap('隐藏中文')
+tap('选择张数')
+tap('开始复习')
+tap('bloom')
+tap('再练')
+tap('只练未记住的 · 1 张')
+adb('shell','am','force-stop','com.yyyytyx.leafwords')
+launch()
+tap('选择张数')
+tap('继续本轮')
+tap('bloom')
+tap('记住了')
+tap('返回首页')
+tap('最近练过')
+tap('bloom')
+assert any('开花' in n.get('text','') for n in screen().iter('node'))
+print('PASS')
