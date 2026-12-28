@@ -19,6 +19,7 @@ final class Store extends SQLiteOpenHelper {
         context=c;setWriteAheadLoggingEnabled(true);
     }
     void initialize(){
+        Backup.applyPending(getWritableDatabase(),context.getSharedPreferences("ming",0));
         try(Cursor r=getReadableDatabase().rawQuery("SELECT id,word,at,star,example,hasImage,known,definitions FROM cards INDEXED BY overview ORDER BY id DESC",null)){
             while(r.moveToNext()){
                 Card a=new Card(r.getString(1),r.getString(7));

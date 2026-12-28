@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 initialized=true;openPage(s);
+                if(waitingUri!=null){transfer(waitingRequest,waitingUri,null);waitingUri=null;}
                 if(pendingImage!=null){importPhoto(pendingImage);pendingImage=null;}
             });
         },"load-library").start();
@@ -191,7 +192,15 @@ public class MainActivity extends Activity {
         screen("home",tab>=3?()->{tab=0;query="";home();}:null);
         LinearLayout bar=box(root,true);
         if(tab>=3)button(bar,"‹",0,back);
-        weight(label(bar,tab==3?"生词本":tab==4?"示例词库":"卡片",28,ink),true);
+        if(tab>=3)weight(label(bar,tab==3?"生词本":"示例词库",24,ink),true);
+        else{
+            int total=0;for(Card item:store.cards.values())if(!item.example)total++;
+            LinearLayout count=box(bar,false);
+            TextView number=label(count,String.format(Locale.getDefault(),"%,d",total),26,ink);
+            number.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            number.setPadding(0,0,0,0);number.setSingleLine();
+            TextView unit=label(count,"个人词条",11,gray);unit.setLetterSpacing(.12f);unit.setPadding(0,0,0,0);
+        }
         TextView turtle=button(bar,"🐢",0,()->{toggle("cn");home();});
         turtle.setTextSize(21);turtle.setContentDescription(flag("cn")?"隐藏中文":"显示中文");if(flag("cn"))paint(turtle,0x4535ba66,24);
         button(bar,"＋ 添加",0,this::add);
@@ -269,6 +278,11 @@ public class MainActivity extends Activity {
         label(body,"词库",18,gray);
         button(body,"生词本  ·  "+group(3).size(),1,()->{tab=3;query="";home();});
         button(body,"示例词库  ·  "+group(4).size(),1,()->{tab=4;query="";home();});
+        label(body,"数据备份",18,gray);
+        LinearLayout backups=box(body,true);
+        button(backups,"导出全部",1,()->selectBackup(EXPORT));
+        button(backups,"导入备份",1,()->selectBackup(IMPORT));
+        label(body,"包含原文、配图和进度。ZIP 未加密，请妥善保管。恢复会替换本机数据。",13,gray);
         label(body,"阅读外观",18,gray);LinearLayout row=box(body,true);
         for(int i=0;i<3;i++){int n=i;button(row,styles[i],theme==i?2:1,()->{prefs.edit().putInt("theme",n).apply();settings();});}
         label(body,"翻卡反馈",18,gray);
@@ -287,7 +301,7 @@ public class MainActivity extends Activity {
         label(body,"声音试听",16,gray);
         for(int i=0;i<10;i+=2){int n=i;LinearLayout pair=box(body,true);
             button(pair,"▷  "+names[n],1,()->tone(n,false));button(pair,"▷  "+names[n+1],1,()->tone(n+1,false));}
-        label(body,"明先生   /   2.1     ·     数据仅保存在本机",13,gray);
+        label(body,"明先生   /   2.2     ·     数据仅保存在本机",13,gray);
     }
     void add(){
         if(android.database.DatabaseUtils.queryNumEntries(store.getReadableDatabase(),"draft")>0)
@@ -395,8 +409,77 @@ public class MainActivity extends Activity {
         }
         throw new IOException();
     }
+    static final int EXPORT=81,IMPORT=82;
+    Uri waitingUri;
+    int waitingRequest;
+    void selectBackup(int request){
+        Intent pick=new Intent(request==EXPORT?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType(request==EXPORT?"application/zip":"*/*");
+        if(request==EXPORT){
+            String date=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
+            pick.putExtra(Intent.EXTRA_TITLE,"明先生-"+date+".zip");
+        }
+        try{startActivityForResult(pick,request);}catch(ActivityNotFoundException e){toast("找不到系统文件选择器");}
+    }
+    void transfer(int request,Uri uri,Backup.Summary expected){
+        if(uri==null||busy)return;
+        boolean export=request==EXPORT,restore=expected!=null;
+        busy=true;
+        int orientation=getRequestedOrientation();
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+        AlertDialog progress=new AlertDialog.Builder(this)
+            .setMessage(export?"正在导出全部数据…":restore?"正在恢复词库和图片…":"正在检查备份…")
+            .setCancelable(false).create();
+        progress.show();
+        Store source=store;
+        new Thread(()->{
+            Backup.Summary summary=null;
+            String error=null;
+            try{
+                if(export){
+                    try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                        if(out==null)throw new IOException();
+                        Backup.write(source,prefs,out);
+                    }
+                }else{
+                    try(InputStream in=getContentResolver().openInputStream(uri)){
+                        if(in==null)throw new IOException();
+                        summary=Backup.read(in,restore?source.getWritableDatabase():null,expected);
+                    }
+                }
+            }catch(Exception|OutOfMemoryError e){
+                android.util.Log.e("Ming","Backup transfer failed",e);
+                error=export?"导出未完成，请检查文件权限和剩余空间。不要使用未完成的文件。":
+                    "未能导入。请确认是明先生导出的完整 ZIP 文件，并检查可用空间。";
+            }
+            final Backup.Summary checked=summary;
+            final String message=error;
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                progress.dismiss();busy=false;setRequestedOrientation(orientation);
+                if(message!=null){new AlertDialog.Builder(this).setMessage(message).setPositiveButton("知道了",null).show();return;}
+                if(export){toast("已导出全部数据");return;}
+                if(restore){
+                    photos.clear();tab=0;query="";page="home";
+                    toast("已恢复 "+checked.personal+" 条个人词条");recreate();return;
+                }
+                new AlertDialog.Builder(this).setTitle("确认恢复全部数据？")
+                    .setMessage(checked.describe()+"\n\n将替换本机全部词库、配图、草稿、偏好和练习进度。此操作无法撤销，建议先导出当前数据。")
+                    .setNegativeButton("取消",null)
+                    .setPositiveButton("替换并恢复",(d,i)->transfer(IMPORT,uri,checked)).show();
+            });
+        },"backup").start();
+    }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==EXPORT||request==IMPORT){
+            if(result==RESULT_OK&&data!=null){
+                if(!initialized){waitingUri=data.getData();waitingRequest=request;}
+                else transfer(request,data.getData(),null);
+            }
+            return;
+        }
         if(request!=71||result!=RESULT_OK||data==null)return;
         if(!initialized){pendingImage=data;return;}
         importPhoto(data);
